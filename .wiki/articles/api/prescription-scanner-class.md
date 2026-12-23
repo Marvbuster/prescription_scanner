@@ -1,7 +1,7 @@
 ---
 title: "PrescriptionScanner — Modal-Klasse"
 created: 2026-05-14
-updated: 2026-06-11
+updated: 2026-12-23
 category: api
 tags: [modal, ui, class, scanner]
 status: current
@@ -15,7 +15,7 @@ code_refs:
 
 # `PrescriptionScanner` — Modal-Klasse
 
-High-Level-Wrapper mit eingebauter Modal-UI. Für Apps, die schnell einen produktions-tauglichen Scanner einbauen wollen, ohne eigene UI bauen zu müssen.
+High-Level-Klasse mit eingebauter Modal-UI. Für Apps, die schnell einen Scanner einbauen wollen, ohne eigene UI bauen zu müssen. Dieselbe Klasse trägt auch den Headless-Betrieb: Wer `open()` nicht aufruft, bekommt über `startCamera()`, `start()` und die Static-Scan-Methoden nur die Scan-Logik.
 
 ## Konstruktor
 
@@ -23,53 +23,56 @@ High-Level-Wrapper mit eingebauter Modal-UI. Für Apps, die schnell einen produk
 import { PrescriptionScanner } from 'prescription-scanner';
 
 const scanner = new PrescriptionScanner({
-  // Default true. Beeinflusst nicht, ob die Modal-UI angezeigt wird (`open()` rendert immer);
-  // sondern markiert den Headless-Use-Case, wenn man scanImage/scanCanvas/start direkt aufruft.
+  // Default true. Wird nur gespeichert und nirgends ausgewertet:
+  // ob ein Modal erscheint, entscheidet allein der Aufruf von open()
   headless: true,
 
-  // WASM-Preload
+  // WASM-Preload (default: 'lazy')
   preload: 'idle',                    // 'lazy' | 'idle' | 'eager' | false
 
-  // Formate (default: ['QRCode', 'DataMatrix'])
+  // Formate (default: ['DataMatrix', 'QRCode'])
   formats: ['DataMatrix'],
 
-  // Scan-Bounds (Sub-Region der Kamera)
+  // Scan-Bounds (Sub-Region der Kamera), siehe Hinweis unten
   scanBounds: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
 
   // WASM-Files-Pfad
   wasmBasePath: '/wasm/',
 
   // UI-Texte
-  title: 'Rezept-Code scannen',
-  buttonText: 'Datei wählen',
+  title: 'Rezept-Code scannen',       // Modal-Titel, default 'Barcode scannen'
+  buttonText: 'Scanner öffnen',       // Text für createButton()
 
   // Verhalten
-  closeOnScan: true,
+  closeOnScan: true,                  // default false
 
   // Callbacks
   onReady:     () => console.log('Scanner bereit'),
-  onScan:      (result) => console.log('Code:', result.data),
-  onMultiScan: (results) => console.log('Mehrere:', results),
+  onScan:      (result) => console.log('Code:', result.data),       // einmal pro neuem Code
+  onMultiScan: (results) => console.log('Gesammelt:', results),     // beim Schließen
   onError:     (err) => console.error(err),
   onClose:     () => console.log('Modal closed'),
 });
 ```
+
+**`scanBounds` im Konstruktor wirkt nicht von allein.** Die Klasse merkt sich den Wert für `getScanBounds()` und `getComputedBounds()`, gibt ihn beim Anlegen der inneren `SuperScanner`-Instanz aber nicht weiter (`src/modal.ts:411` und `src/modal.ts:954-957`). Gescannt wird also das ganze Bild, bis man `setScanBounds(bounds)` aufruft, und zwar nachdem der innere Scanner existiert: nach `init()`/`startCamera()` oder, beim Modal, nach `open()`. Weil das Modal bei jedem `open()` und beim Zurückwechseln auf den Kamera-Tab einen neuen inneren Scanner anlegt, muss der Aufruf dort jeweils wiederholt werden.
+
+Kamera-Optionen (`facingMode`, Auflösung, `scanRate`) lassen sich über diese Klasse nicht setzen, es gelten Rückkamera, 1280×720 und 10 Scans pro Sekunde.
 
 ## Lebenszyklus
 
 ```mermaid
 stateDiagram-v2
   [*] --> Created: new PrescriptionScanner()
-  Created --> Preloading: preload != false
-  Created --> Idle: preload = false
-  Preloading --> Ready: WASM loaded
-  Idle --> Ready: await scanner.init()
-  Ready --> ModalOpen: scanner.open()
-  ModalOpen --> Scanning: User klickt "Scan"
-  Scanning --> ModalOpen: Scan-Fehler / User cancel
-  Scanning --> Done: Code gefunden + closeOnScan=true
-  ModalOpen --> Done: User schließt
-  Done --> [*]
+  Created --> Loading: preload = idle/eager, init() oder erster Scan
+  Loading --> Ready: WASM geladen, onReady
+  Ready --> Scanning: startCamera(container) / start(video)
+  Scanning --> Ready: stop()
+  Created --> ModalOpen: open()
+  Ready --> ModalOpen: open()
+  ModalOpen --> ModalOpen: Code gefunden, onScan
+  ModalOpen --> Closed: close(), ESC, Klick auf Overlay oder closeOnScan
+  Closed --> ModalOpen: open()
 ```
 
 ## Wichtige Methoden
@@ -80,7 +83,7 @@ stateDiagram-v2
 await scanner.open();
 ```
 
-Erzeugt das Modal-DOM, fügt es in `<body>` ein, startet Kamera (wenn `headless=false`).
+Erzeugt das Modal-DOM, fügt es in `<body>` ein und startet sofort Kamera und Scan, unabhängig vom Wert von `headless`. Fehler dabei landen im Modal und in `onError`, das Promise rejected nicht.
 
 ### `close()`
 
@@ -88,69 +91,89 @@ Erzeugt das Modal-DOM, fügt es in `<body>` ein, startet Kamera (wenn `headless=
 scanner.close();
 ```
 
-Entfernt Modal aus DOM, stoppt Kamera, ruft `onClose` auf.
+Stoppt die Kamera, entfernt das Modal aus dem DOM, ruft `onMultiScan` mit allen gesammelten Codes auf (falls es welche gibt) und danach `onClose`.
 
-### `preload()`
+### `preload()` / `init()` / `isReady()`
 
 ```ts
 await scanner.preload();
 ```
 
-Triggert WASM-Load manuell — nützlich bei `preload: false`-Strategie.
+Triggert den WASM-Load manuell, nützlich bei der `preload: false`-Strategie. `preload()` ruft nur `init()` auf, `isReady()` sagt, ob das schon durch ist.
 
 ### `scanImage(img)` / `scanCanvas(c)` / `scanImageData(d)` / `scanPDF(file)`
 
-Static-Scan-Methoden, identisch zu denen auf `SuperScanner` — aber durch die `PrescriptionScanner`-Instanz erreichbar.
+Static-Scan-Methoden, sie laden das WASM bei Bedarf nach und geben ein `Promise<ScanResult[]>` zurück. `onScan` wird von ihnen nicht gerufen.
+
+- `scanImage` und `scanCanvas` reichen das Bild unverändert an `SuperScanner` weiter.
+- `scanImageData` und `scanPDF` schicken es vorher durch `enhanceForScanning()` mit Defaults: Bilder, die in beiden Kanten unter 1000 px liegen, werden 2,5-fach vergrößert, dazu kommt eine Helligkeits- und Kontrastanhebung. Details unter [Preprocessing](../wasm/preprocessing.md).
+- `scanPDF` gibt jeden Code nur einmal zurück (Schlüssel ist Format plus Inhalt).
+
+### `startCamera(container)` / `start(video)` / `stop()`
+
+```ts
+const video = await scanner.startCamera(document.getElementById('camera'));
+// ...
+scanner.stop();
+```
+
+Kamera-Scan ohne Modal. `startCamera` legt das `<video>` selbst an und gibt es zurück, `start` nimmt ein vorhandenes. Treffer kommen über `onScan`. `stop()` beendet Scan und Kamera und entfernt das `<video>` aus dem DOM, auch wenn es über `start(video)` von außen kam.
+
+### `getResults()` / `clearResults()`
+
+Gefundene Codes werden gesammelt und dedupliziert: `onScan` feuert pro Code nur einmal, bis `clearResults()` die Liste leert (oder `open()` sie neu beginnt).
+
+### `setScanBounds(b)` / `getScanBounds()` / `getComputedBounds()`
+
+Scan-Bereich zur Laufzeit setzen und auslesen. Werte bis 1 sind relativ zum Frame, größere sind Pixel, `null` heißt ganzes Bild. Die Bounds gelten nur für den laufenden Kamera-Scan, nicht für die Static-Scan-Methoden.
+
+### `createButton(container?)` / `destroy()`
+
+`createButton` erzeugt einen `<button class="ps-btn">` mit `buttonText`, der das Modal öffnet. `destroy()` ruft `close()` auf und gibt den inneren Scanner frei, die Instanz sollte danach nicht weiterbenutzt werden.
 
 ### `setOptions(opts)` — nur auf `SuperScanner`
 
-`setOptions` ist **nicht** direkt auf `PrescriptionScanner` exponiert, sondern auf dem inneren `SuperScanner` (`scanner.ts:388`). Zugriff:
-
-```ts
-scanner.scanner?.setOptions({ formats: ['QRCode'] });
-// oder einfach: neue PrescriptionScanner-Instanz erzeugen
-```
-
-In der Praxis selten gebraucht — Optionen werden meist im Konstruktor festgelegt.
+`setOptions` ist auf `PrescriptionScanner` **nicht** erreichbar. Die Methode gibt es nur auf dem inneren `SuperScanner` (`src/scanner.ts:388`), und das Feld dorthin ist `private`. Wer andere Optionen braucht, erzeugt eine neue `PrescriptionScanner`-Instanz.
 
 ## Modal-UI
 
-Das Modal hat folgende Sektionen:
+Das Modal hat zwei Tabs, „Kamera" (aktiv beim Öffnen) und „Datei/PDF":
 
 ```
 ┌─────────────────────────────────────┐
-│ ▒▒▒▒▒▒▒ Header ▒▒▒▒▒▒▒          [×] │
-│ Rezept-Code scannen                  │
+│ Rezept-Code scannen             [×] │
 ├─────────────────────────────────────┤
-│                                     │
+│  [ Kamera ]        [ Datei/PDF ]    │
 │  ┌───────────────────────────────┐  │
-│  │  <video> oder Preview-Image   │  │
-│  │  Mit ScanBounds-Overlay       │  │
+│  │  Kamera: <video> + Scan-Linie │  │
+│  │  Datei:  Klick- und Drop-Zone │  │
 │  └───────────────────────────────┘  │
-│                                     │
-│  [Datei wählen]   [Kamera starten]  │
-│                                     │
-│  Status: Scanne...                  │
+│  2 Codes gefunden                   │
+│  DATAMATRIX  ...                    │
+├─────────────────────────────────────┤
+│             [Schließen]             │
 └─────────────────────────────────────┘
 ```
 
-CSS in `STYLES`-Constant (~200 Zeilen, inline). Class-Prefix: `ps-` (z.B. `.ps-overlay`, `.ps-modal`).
+Die Upload-Zone nimmt Bilder und PDFs, per Klick oder Drag & Drop. Ein Scan-Bounds-Overlay zeichnet das Modal nicht. Geschlossen wird über das ×, den Button „Schließen", ESC oder einen Klick neben das Modal. Mit `closeOnScan: true` schließt es sich eine Sekunde nach dem ersten Kamera-Treffer, Treffer aus dem Datei-Upload lösen das nicht aus. Bis auf `title` und `buttonText` sind die Texte fest auf Deutsch.
+
+Das CSS steht in der Konstante `STYLES` (knapp 240 Zeilen) und wird beim ersten `open()` als `<style id="prescription-scanner-styles">` in den `<head>` gehängt. Class-Prefix: `ps-` (z.B. `.ps-overlay`, `.ps-modal`).
 
 ## Custom Styling
 
-Überschreibe CSS-Klassen in eigener Stylesheet:
+Überschreibe die CSS-Klassen im eigenen Stylesheet:
 
 ```css
-.ps-modal {
-  background: var(--my-background) !important;
+body .ps-modal {
+  background: var(--my-background);
   border-radius: 4px;
 }
-.ps-title {
+body .ps-title {
   color: var(--my-brand);
 }
 ```
 
-`!important` nötig, weil die Inline-Styles hohe Spezifität haben.
+Die Styles der Library sind einfache Klassen-Selektoren, werden aber erst zur Laufzeit ans Ende des `<head>` gehängt und gewinnen deshalb bei gleicher Spezifität. Ein etwas stärkerer Selektor wie oben reicht, `!important` braucht es nicht.
 
 ## `openScanner()` — Helper
 
@@ -166,11 +189,11 @@ const scanner = openScanner({
 });
 ```
 
-Synchron: erzeugt eine `PrescriptionScanner`-Instanz, ruft `open()` auf und gibt die **Instanz** zurück (`src/modal.ts:1065-1069`). Scan-Ergebnisse kommen über den `onScan`-Callback — es gibt kein Promise auf `ScanResult | null`.
+Synchron: erzeugt eine `PrescriptionScanner`-Instanz, ruft `open()` auf und gibt die **Instanz** zurück (`src/modal.ts:1065-1069`). Scan-Ergebnisse kommen über den `onScan`-Callback, es gibt kein Promise auf `ScanResult | null`.
 
 ## PDF-Support
 
-`scanner.scanPDF(file)` lädt PDF.js **dynamisch von CDN** (cdnjs.cloudflare.com/.../pdf.min.js). Erst beim ersten PDF-Aufruf — nicht im Initial-Bundle.
+`scanner.scanPDF(file)` lädt PDF.js 3.11.174 **dynamisch von CDN** (cdnjs.cloudflare.com, Script und Worker, URLs fest in `src/pdf/index.ts`). Das passiert erst beim ersten PDF-Aufruf, nicht im Initial-Bundle.
 
 ```ts
 const fileInput = document.querySelector('input[type=file]');
@@ -183,17 +206,18 @@ fileInput.addEventListener('change', async (e) => {
 });
 ```
 
-Iteriert über alle PDF-Seiten, scannt jede einzeln. Mehrere Codes pro Seite möglich.
+Rendert die Seiten mit Faktor 2 und scannt jede einzeln, mehrere Codes pro Seite sind möglich. Verarbeitet werden höchstens die **ersten 10 Seiten** (Default von `maxPages` in `processPDF`), `scanPDF` und der Upload im Modal lassen das nicht ändern. Für längere PDFs ruft man `processPDF(file, { maxPages })` selbst auf und gibt die `imageData` jeder Seite an `scanImageData`.
 
 ## Edge Cases
 
 | Fall | Verhalten |
 |------|-----------|
-| Browser ohne Camera-API | `isCameraSupported()` → false, Datei-Upload bleibt aktiv |
-| Mehrere `open()` parallel | letzter gewinnt — `close()` der vorigen, neuer öffnet |
-| PDF mit 50+ Seiten | langsam, kein Cancel — TODO |
-| User verweigert Kamera-Permission | `onError` mit `NotAllowedError`, Modal zeigt Fallback-Text |
-| Tab geht in Background | Kamera läuft weiter; iOS pausiert Stream automatisch |
+| Browser ohne Camera-API | Fehlertext im Kamera-Tab + `onError`, der Tab „Datei/PDF" bleibt nutzbar. Vorab prüfen geht mit dem exportierten `isCameraSupported()` |
+| `open()` bei schon offenem Modal | es entsteht ein zweites Overlay, das erste wird nicht geschlossen. Vorher `close()` aufrufen |
+| PDF mit mehr als 10 Seiten | nur die ersten 10 werden gescannt, kein Cancel |
+| User verweigert Kamera-Permission | `onError` mit `NotAllowedError`, das Modal zeigt „Fehler: …" |
+| Tab geht in Background | die Scan-Schleife hängt an `requestAnimationFrame` und pausiert, der Kamera-Stream wird nicht aktiv gestoppt |
+| Kamera-Start | es werden zwei Streams angefordert, einer von `PrescriptionScanner` und einer von `SuperScanner.start()`. Beide enden mit `stop()` bzw. `close()` |
 
 ## Verwandte Artikel
 

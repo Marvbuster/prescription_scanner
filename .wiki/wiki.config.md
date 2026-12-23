@@ -29,9 +29,9 @@ tech_stack:
 
 | Category | Scope |
 |----------|-------|
-| `architecture` | Klassen-Aufbau (SuperScanner, CombinedDecoder, ScannerWasmDecoder), Modal-vs-Headless, Preload-Strategien |
-| `api` | Public-API (Simple-Funktionen, PrescriptionScanner-Klasse, Optionen, Events) |
-| `wasm` | WASM-Build (zxing-cpp + Emscripten), JS-Bindings, Preprocessing-Filter, PDF-Pipeline |
+| `architecture` | Klassen-Aufbau (SuperScanner, CombinedDecoder, ScannerWasmDecoder), Modal-vs-Headless |
+| `api` | Public-API (Simple-Funktionen, PrescriptionScanner-Klasse, Optionen, Callbacks), Preload-Strategien, PDF-Scan |
+| `wasm` | WASM-Build (zxing-cpp + Emscripten), JS-Bindings, Preprocessing-Filter |
 | `operations` | NPM-Publishing, Build mit tsup, Vitest-Tests, Demo-App |
 
 ## Code Roots

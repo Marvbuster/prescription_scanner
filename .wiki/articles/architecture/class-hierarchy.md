@@ -1,7 +1,7 @@
 ---
 title: "Klassen-Hierarchie — SuperScanner + Decoder"
 created: 2026-05-14
-updated: 2026-06-11
+updated: 2026-12-23
 category: architecture
 tags: [classes, design, decoder]
 status: current
@@ -19,10 +19,10 @@ code_refs:
 
 Zwei Layer:
 
-1. **`SuperScanner`** (`src/scanner.ts`) — Low-Level-Engine, Framework-agnostisch
-2. **`PrescriptionScanner`** (`src/modal.ts`) — High-Level mit eingebauter Modal-UI
+1. **`SuperScanner`** (`src/scanner.ts`): Low-Level-Engine, Framework-agnostisch, nur intern (kein Export aus `src/index.ts`)
+2. **`PrescriptionScanner`** (`src/modal.ts`): High-Level mit eingebauter Modal-UI, auch headless nutzbar
 
-Beide nutzen `CombinedDecoder` → `ScannerWasmDecoder` → WASM-Modul.
+`PrescriptionScanner` und die Funktionen aus `src/simple.ts` setzen auf `SuperScanner` auf, der `CombinedDecoder` → `ScannerWasmDecoder` → WASM-Modul nutzt.
 
 ## Hierarchie
 
@@ -34,6 +34,7 @@ classDiagram
     -scanning: boolean
     -scanBounds: ScanBounds
     +init() Promise
+    +setOptions(options) void
     +setScanBounds(b) void
     +on(event, cb) void
     +off(event, cb) void
@@ -45,9 +46,9 @@ classDiagram
     +destroy() void
   }
   class CombinedDecoder {
-    -decoders: BarcodeDecoder[]
+    -decoder: ScannerWasmDecoder
     +init(formats) Promise
-    +decode(rgba, w, h) Promise<DecodedBarcode[]>
+    +decode(imageData, formats) Promise<ScanResult[]>
   }
   class ScannerWasmDecoder {
     -module: ScannerModule
@@ -56,14 +57,17 @@ classDiagram
     +name: 'scanner-wasm'
     +supportedFormats: ['DataMatrix','QRCode']
     +init() Promise
-    +decode(rgba, w, h) Promise<DecodedBarcode[]>
+    +decode(imageData, formats) Promise<DecodedBarcode[]>
   }
   class PrescriptionScanner {
     -scanner: SuperScanner
     -options: ScannerOptions
-    -modal: HTMLElement
+    -overlay: HTMLElement
     +open() Promise
     +close() void
+    +startCamera(container) Promise
+    +start(video) Promise
+    +stop() void
     +preload() Promise
     +scanImage/Canvas/ImageData/PDF
   }
@@ -74,19 +78,20 @@ classDiagram
 
 ## `SuperScanner`
 
-`src/scanner.ts:23-` — Kern-Engine.
+`src/scanner.ts:23`, die Kern-Engine.
 
 ### Konstruktor
 
 ```ts
 new SuperScanner({
   formats: ['DataMatrix', 'QRCode'],
-  preprocessing: { binarize: 'none', sharpen: false, invert: false },
   camera: { facingMode: 'environment', resolution: { width: 1280, height: 720 }, scanRate: 10 },
   scanBounds: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
   wasmBasePath: '/wasm/',
 });
 ```
+
+Es gibt außerdem eine Option `preprocessing` (`binarize`, `sharpen`, `denoise`, `invert`). Sie wird gespeichert und über `setOptions` aktualisiert, beim Scannen aber nirgends ausgewertet. Wer Filter braucht, ruft sie vorher selbst auf, siehe [Preprocessing](../wasm/preprocessing.md). `scanBounds` gilt nur für den Kamera-Scan, die gefundenen `points` werden dabei auf das volle Bild zurückgerechnet.
 
 ### Event-System
 
@@ -100,7 +105,7 @@ scanner.on('stop',  () => {})
 scanner.off('scan', callback);
 ```
 
-Multi-Subscribe möglich — intern `Set<callback>`. Auch `off(event, callback)` für Cleanup vorhanden (`scanner.ts:121-130`).
+Multi-Subscribe möglich — intern `Set<callback>`. Auch `off(event, callback)` für Cleanup vorhanden (`src/scanner.ts:121-139`). Wirft ein Handler, landet der Fehler in der Konsole und der Scan läuft weiter.
 
 ### Continuous-Scanning
 
@@ -111,21 +116,23 @@ await scanner.start(videoEl);   // startet selbst die Kamera auf dem <video>
 scanner.stop();                 // animationFrame stop + stopCamera()
 ```
 
-Loop nutzt `requestAnimationFrame` mit Throttling auf `scanRate` (Default 10 fps). Die Kamera-Verwaltung übernimmt `SuperScanner` selbst: `start(videoElement)` ruft `startCamera(videoElement, this.options.camera)` auf (`scanner.ts:171-191`), `stop()` stoppt den Stream via `stopCamera()`.
+Loop nutzt `requestAnimationFrame` mit Throttling auf `scanRate` (Default 10 fps). Die Kamera-Verwaltung übernimmt `SuperScanner` selbst: `start(videoElement)` ruft `startCamera(videoElement, this.options.camera)` auf (`src/scanner.ts:171-192`), `stop()` stoppt den Stream via `stopCamera()`.
 
 ## `CombinedDecoder`
 
-`src/decoder/index.ts` — Wrapper, der **mehrere Decoder** kombinieren könnte. Aktuell aber nur einer (`ScannerWasmDecoder`). Architektur erlaubt später z.B. einen JS-Fallback oder einen anderen WASM-Build zu addieren.
+`src/decoder/index.ts`, ein dünner Wrapper um **genau einen** `ScannerWasmDecoder`. Der Name deutet mehrere Decoder an, eine Liste gibt es aber nicht: Für einen JS-Fallback oder einen zweiten WASM-Build wäre das Interface `BarcodeDecoder` (`src/decoder/types.ts`) der Ansatzpunkt. Heute ergänzt der Wrapper die Ergebnisse nur um den `timestamp`.
 
 ```ts
 const decoder = new CombinedDecoder(wasmBasePath);
 await decoder.init(['DataMatrix', 'QRCode']);
-const results = await decoder.decode(rgba, width, height);
+const results = await decoder.decode(imageData, ['DataMatrix', 'QRCode']);
 ```
+
+Das an `init()` übergebene `formats` wird ignoriert. Das WASM-Modul sucht immer nach beiden Formaten, gefiltert wird erst danach in `ScannerWasmDecoder.decode()`.
 
 ## `ScannerWasmDecoder`
 
-`src/decoder/scanner-wasm.ts` — der eigentliche Bridge zum WASM.
+`src/decoder/scanner-wasm.ts`, die eigentliche Bridge zum WASM.
 
 ### Lade-Logik
 
@@ -140,6 +147,7 @@ async init() {
 private async loadModule() {
   await this.loadScript(this.wasmBasePath + 'scanner.js');
   const createScanner = window.createScanner;  // global aus dem geladenen Script
+  if (!createScanner) throw new Error('WASM loader not found');
   this.module = await createScanner({
     locateFile: (path) => path.endsWith('.wasm') ? this.wasmBasePath + 'scanner.wasm' : path
   });
@@ -147,32 +155,34 @@ private async loadModule() {
 }
 ```
 
-Singleton-Guard via `loading`-Promise → kein doppeltes Laden bei parallelen `init()`-Calls.
+Guard via `loading`-Promise → kein doppeltes Laden bei parallelen `init()`-Calls derselben Instanz. `loadScript()` bindet `scanner.js` nur ein, wenn `window.createScanner` noch fehlt.
 
 ### Decode-Call
 
 ```ts
-async decode(rgba: Uint8ClampedArray, width: number, height: number) {
-  const ptr = this.module._malloc(rgba.length);
-  this.module.HEAPU8.set(rgba, ptr);
-  const results = this.module.scan(ptr, width, height);
+async decode(imageData: ImageData, formats: BarcodeFormat[]) {
+  const { data, width, height } = imageData;
+  const ptr = this.module._malloc(data.length);
+  this.module.HEAPU8.set(data, ptr);
+  const resultVector = this.module.scan(ptr, width, height);
   this.module._free(ptr);
-  // EmbindVector → array conversion
-  return mapped;
+  // EmbindVector → array, nur Einträge aus formats
+  return decoded;  // { data, format, points }[]
 }
 ```
 
-**RGBA direkt durchgereicht** an WASM — keine JS-seitige Grayscale-Konvertierung nötig. Memory-Management explizit via `_malloc`/`_free`.
+**RGBA direkt durchgereicht** an WASM, keine JS-seitige Grayscale-Konvertierung nötig. Der Bildpuffer wird explizit via `_malloc`/`_free` verwaltet, der Ergebnis-Vector dagegen nicht freigegeben, siehe [WASM-Build](../wasm/wasm-build.md). Der ganze Block steckt in einem `try/catch`, Fehler beim Dekodieren kommen als leeres Array zurück.
 
 ## `PrescriptionScanner` (Modal)
 
-`src/modal.ts:327` (Datei 1071 Zeilen) — High-Level mit UI:
+`src/modal.ts:327` (Datei 1071 Zeilen), High-Level mit UI:
 
-- Erzeugt Modal-DOM (Header, Close-Button, Video-Container, Datei-Upload, Status-Bar)
-- Inline-CSS (`STYLES`-String, ~200 Zeilen)
+- Erzeugt das Modal-DOM (Header, Close-Button, Tabs für Kamera und Datei/PDF, Ergebnisliste)
+- Bringt das CSS selbst mit (`STYLES`-String, knapp 240 Zeilen)
 - Verwaltet WASM-Preloading
-- Reicht alle SuperScanner-Methoden weiter
-- Schließt sich nach erfolgreichem Scan optional
+- Bietet Kamera- und Static-Scan-Methoden auch ohne Modal an, dazu `scanPDF`. Das Event-System (`on`/`off`) und `setOptions` von `SuperScanner` sind nicht durchgereicht, stattdessen gibt es Callbacks in den Optionen
+- Sammelt und dedupliziert Ergebnisse
+- Schließt sich nach erfolgreichem Kamera-Scan optional (`closeOnScan`)
 
 Details: [Prescription-Scanner-Klasse](../api/prescription-scanner-class.md).
 
@@ -180,8 +190,8 @@ Details: [Prescription-Scanner-Klasse](../api/prescription-scanner-class.md).
 
 ```
 [zero deps für Code]   →  Library importable in jeder Framework-Umgebung
-[singleton WASM]       →  ein Decoder-Load pro Page, mehrere Scanner möglich
-[event handlers]       →  React/Vue können einfach via on('scan', cb) andocken
+[geteilter Loader]     →  scanner.js nur einmal pro Page, WASM-Modul je Scanner-Instanz
+[Callbacks]            →  React/Vue docken über onScan/onReady/onError an
 ```
 
 ## Verwandte Artikel

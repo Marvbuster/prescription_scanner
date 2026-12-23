@@ -1,7 +1,7 @@
 ---
 title: "Systemüberblick — WASM-Barcode-Scanner"
 created: 2026-05-14
-updated: 2026-06-10
+updated: 2026-12-23
 category: architecture
 tags: [overview, wasm, barcode, datamatrix, qrcode]
 status: current
@@ -17,7 +17,7 @@ code_refs:
 
 # Systemüberblick — WASM-Barcode-Scanner
 
-`prescription-scanner` ist eine **NPM-Library** für DataMatrix- und QR-Code-Scanning im Browser. **WASM-Modul** (~495 KB, kompiliert aus `zxing-cpp`), **Zero Runtime-Dependencies**, optionale Modal-UI oder rein programmatischer Headless-Modus.
+`prescription-scanner` ist eine **NPM-Library** für DataMatrix- und QR-Code-Scanning im Browser. **WASM-Modul** (mit Loader ~495 KB, kompiliert aus `zxing-cpp`), **Zero Runtime-Dependencies**, optionale Modal-UI oder rein programmatischer Headless-Modus.
 
 ## Pakete + Distribution
 
@@ -27,8 +27,8 @@ code_refs:
 | Version | 1.1.6 |
 | Lizenz | MIT AND Apache-2.0 (zxing-cpp Apache-2.0) |
 | Bundle | ESM + CJS + Types in `dist/` |
-| Browser-Build | `<dist/browser/prescription-scanner.js>` (build output) |
-| WASM-Dateien | `wasm/scanner.js` (53 KB) + `wasm/scanner.wasm` (442 KB) — beim Build nach `dist/` kopiert |
+| Browser-Build | `dist/browser/prescription-scanner.global.js` (IIFE). Das `browser`-Feld in `package.json` nennt noch einen Namen ohne `.global`, den der Build nicht erzeugt |
+| WASM-Dateien | `wasm/scanner.js` (53 KB) + `wasm/scanner.wasm` (442 KB), von `npm run build` nach `dist/` kopiert |
 | Tree-shaking | `sideEffects: false` |
 
 ## High-Level
@@ -54,7 +54,7 @@ flowchart LR
   MODAL --> SCANNER
   SCANNER --> DECODER
   SCANNER --> CAM
-  SCANNER --> PREPROC
+  MODAL --> PREPROC
   DECODER --> WASMD
   WASMD --> WASM
   MODAL --> PDF
@@ -63,27 +63,30 @@ flowchart LR
   style MAIN fill:#ccffcc,stroke:#00aa00,color:#000
 ```
 
-## Vier Eintrittspunkte
+## Eintrittspunkte
 
 | API | Use-Case |
 |-----|----------|
 | `scan(source)` | One-Shot-Scan eines Bildes, Canvas oder ImageData |
 | `scanAll(source)` | Wie `scan`, aber liefert **alle** Codes im Bild |
 | `scanVideo(video, callback)` | Continuous Scanning aus `<video>` |
-| `PrescriptionScanner` (`modal.ts`) | Vollständige Modal-UI mit Kamera + Datei-Upload + PDF |
-| `SuperScanner` (`scanner.ts`) | Low-Level — eigene UI bauen |
+| `startScanner(onScan, options)` | Wie `scanVideo`, legt das `<video>` selbst an |
+| `PrescriptionScanner` (`modal.ts`) | Modal-UI mit Kamera + Datei-Upload + PDF über `open()`, ohne `open()` die Headless-API für eigene UIs |
+| `openScanner(options)` | Kurzform: Instanz erzeugen und Modal öffnen |
+
+Daneben exportiert `src/index.ts` die Bausteine: Preprocessing-Filter, Kamera-Helfer (`startCamera`, `grabFrame`, `isCameraSupported` …), PDF-Funktionen (`processPDF`, `isPDF`, `isPdfJsLoaded`) und die Decoder-Klassen (`CombinedDecoder`, `ScannerWasmDecoder`). Die Engine `SuperScanner` (`src/scanner.ts`) ist **nicht** exportiert.
 
 Siehe [Simple-API](../api/simple-api.md) und [Prescription-Scanner-Klasse](../api/prescription-scanner-class.md).
 
-## Drei Source-Typen
+## Source-Typen
 
 | Typ | API |
 |-----|-----|
 | `HTMLImageElement` | `scan(img)` |
 | `HTMLCanvasElement` | `scan(canvas)` |
 | `ImageData` | `scan(imageData)` |
-| `<video>`-Stream | `scanVideo(video, cb)` oder direkt `SuperScanner.start(video)` (`scanner.ts:171`) |
-| PDF-File | `scanner.scanPDF(file)` — nur auf der `PrescriptionScanner`-Modal-Klasse (`modal.ts:455`); für reinen Headless-PDF-Scan via `processPDF` + `scan` aus `src/pdf` |
+| Kamera in `<video>` | `scanVideo(video, cb)` oder `scanner.startCamera(container)` / `scanner.start(video)` auf `PrescriptionScanner`. Den Kamera-Stream öffnet immer die Lib selbst (`src/scanner.ts:171`) |
+| PDF-File | `scanner.scanPDF(file)` auf `PrescriptionScanner` (`src/modal.ts:455`), auch ohne Modal, höchstens 10 Seiten. Alternativ `processPDF(file)` und die `imageData` der Seiten an `scanAll` geben |
 
 ## Tech-Stack
 
@@ -93,18 +96,18 @@ Siehe [Simple-API](../api/simple-api.md) und [Prescription-Scanner-Klasse](../ap
 | Tests | Vitest + jsdom |
 | WASM-Build | Emscripten + CMake + zxing-cpp |
 | PDF | PDF.js (dynamisch von CDN geladen) |
-| Demo | Next.js (separates Sub-Projekt `demo/`) |
+| Demo | Next.js 16 + React 19 (separates Sub-Projekt `demo/`) |
 
 ## Preload-Strategien
 
-WASM ist ~495 KB. Vier Lade-Strategien (für `PrescriptionScanner`-Klasse):
+WASM samt Loader ist ~495 KB. Vier Lade-Strategien (für `PrescriptionScanner`-Klasse):
 
 | Strategie | Wann |
 |-----------|------|
 | `'lazy'` | beim ersten Scan (Default) |
 | `'idle'` | beim nächsten `requestIdleCallback` |
 | `'eager'` | sofort beim Konstruktor |
-| `false` | manuell via `scanner.preload()` |
+| `false` | manuell via `scanner.preload()`, spätestens beim ersten Scan |
 
 Wichtig fürs **Pharmacy-UX**: User klickt Button → Scanner soll bereit sein → `'idle'` empfohlen.
 

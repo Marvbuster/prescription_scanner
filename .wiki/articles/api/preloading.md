@@ -1,7 +1,7 @@
 ---
 title: "Preloading — WASM-Lade-Strategien"
 created: 2026-05-14
-updated: 2026-06-11
+updated: 2026-12-23
 category: api
 tags: [preload, wasm, performance, ux]
 status: current
@@ -15,7 +15,7 @@ code_refs:
 
 # Preloading — WASM-Lade-Strategien
 
-Das WASM-Modul ist ~495 KB (komprimiert ~200 KB). Auf langsamen Verbindungen merkbar — die `preload`-Option steuert, **wann** der Download startet.
+Loader und WASM-Modul sind zusammen ~495 KB groß (mit gzip ~250 KB). Auf langsamen Verbindungen merkbar, die `preload`-Option steuert, **wann** der Download startet.
 
 ## Vier Strategien
 
@@ -24,7 +24,9 @@ Das WASM-Modul ist ~495 KB (komprimiert ~200 KB). Auf langsamen Verbindungen mer
 | `'lazy'` (default) | beim ersten Scan | Initial-Bundle klein, erster Scan hat WASM-Latenz |
 | `'idle'` | bei `requestIdleCallback` mit 5s-Timeout (oder 100ms-Fallback) | Optimal: WASM lädt nebenher, erster Scan ist sofort bereit |
 | `'eager'` | sofort beim `new PrescriptionScanner()` | WASM beginnt zu laden, blockiert nicht — Konstruktor returnt sofort |
-| `false` | nie automatisch — manuell via `scanner.preload()` oder `init()` | volle Kontrolle, für komplexe Lazy-Pattern |
+| `false` | nicht beim Erzeugen, gedacht für den manuellen Aufruf von `scanner.preload()` oder `init()` | volle Kontrolle, für komplexe Lazy-Pattern |
+
+`'lazy'` und `false` verhalten sich im Code gleich: `handlePreload()` tut in beiden Fällen nichts, und der erste Scan-Aufruf lädt über `init()` nach. `false` drückt also nur die Absicht aus, den Zeitpunkt selbst zu bestimmen.
 
 ## Empfehlung pro Use-Case
 
@@ -45,20 +47,18 @@ if (typeof requestIdleCallback !== 'undefined') {
 }
 ```
 
-(`src/modal.ts:376-381`.) Browser-API `requestIdleCallback` lädt, wenn der Main-Thread idle ist — spätestens aber nach dem 5s-`timeout`. Safari ohne `requestIdleCallback` bekommt einen 100ms-`setTimeout`-Fallback.
+(`src/modal.ts:377-382`.) Browser-API `requestIdleCallback` lädt, wenn der Main-Thread idle ist — spätestens aber nach dem 5s-`timeout`. Safari ohne `requestIdleCallback` bekommt einen 100ms-`setTimeout`-Fallback.
 
 ## `'eager'`-Implementierung
 
 ```ts
-constructor(options) {
-  // ... setup ...
-  if (this.options.preload === 'eager') {
-    this.preload();  // fire-and-forget, kein await
-  }
+// handlePreload(), aufgerufen am Ende des Konstruktors
+if (strategy === 'eager') {
+  this.preload();  // fire-and-forget, kein await
 }
 ```
 
-Konstruktor returnt sofort, WASM lädt im Hintergrund. Bei erster Scan-Operation wartet die Lib auf das laufende Load-Promise.
+Konstruktor returnt sofort, WASM lädt im Hintergrund. Kommt währenddessen schon eine Scan-Operation, wartet `init()` in einer kleinen Schleife (alle 10 ms), bis die laufende Initialisierung fertig ist.
 
 ## `false`-Strategie
 
@@ -67,7 +67,7 @@ const scanner = new PrescriptionScanner({ preload: false });
 // ... User-Interaction ...
 button.addEventListener('click', async () => {
   await scanner.preload();  // erst hier laden
-  await scanner.open();
+  await scanner.startCamera(container);
 });
 ```
 
@@ -79,25 +79,22 @@ if (navigator.connection?.effectiveType === '4g' || navigator.connection?.type =
 }
 ```
 
+## Preload und `open()`
+
+Das Modal profitiert nur teilweise vom Preload: `open()` legt über das private `startScanner()` in `src/modal.ts` immer eine **neue** `SuperScanner`-Instanz an und instanziiert das WASM-Modul damit noch einmal. Gespart wird das erneute Laden von `scanner.js` (das Script hängt schon an der Seite) und, je nach Cache-Headern, der Download von `scanner.wasm`. Bei `startCamera()`, `start()` und den Static-Scan-Methoden wird dagegen die vorgeladene Instanz direkt benutzt.
+
 ## Bundle-Größe-Beitrag
 
-| Strategie | Effekt auf Bundle | Effekt auf Network |
-|-----------|-------------------|---------------------|
-| WASM-Lib | ~5 KB JS | ~495 KB WASM beim Load |
-| Modal-UI | ~20 KB CSS+JS (im Modal-Modus) | – |
-| PDF.js | 0 KB initial, ~300 KB beim ersten PDF | (CDN) |
-
-Total `dist/`:
-
-| Datei | Größe (gzip) |
-|-------|--------------|
-| `index.js` | ~50 KB |
-| `scanner.js` | ~53 KB (WASM-Loader) |
-| `scanner.wasm` | ~442 KB |
+| Baustein | Größe |
+|----------|-------|
+| `index.js` (kompletter JS-Teil inkl. Modal-UI und CSS) | ~32 KB, mit gzip ~10 KB |
+| `scanner.js` (WASM-Loader) | ~53 KB, mit gzip ~14 KB |
+| `scanner.wasm` | ~442 KB, mit gzip ~231 KB |
+| PDF.js | 0 KB initial, wird erst beim ersten PDF vom CDN geladen |
 
 ## `onReady`-Callback
 
-Sobald WASM geladen ist, feuert `onReady`:
+Sobald `init()` durch ist (egal ob per Preload, manuell oder durch den ersten Scan), feuert `onReady`:
 
 ```ts
 const scanner = new PrescriptionScanner({
@@ -112,11 +109,11 @@ scanButton.textContent = 'Lade...';
 scanButton.disabled = true;
 ```
 
-Saubere UX — User sieht, wann der Scanner einsatzbereit ist.
+Saubere UX, der User sieht, wann der Scanner einsatzbereit ist. `open()` allein löst `onReady` nicht aus, weil das Modal seinen Scanner an `init()` vorbei anlegt.
 
 ## WASM-Files im Public-Pfad
 
-Damit der Loader die Files findet, müssen `scanner.js` + `scanner.wasm` ausgeliefert werden. **Default-Pfad**: `/wasm/`.
+`npm run build` legt beide Dateien in `dist/`, von dort kommen sie ins npm-Paket. Damit der Loader sie findet, müssen `scanner.js` + `scanner.wasm` ausgeliefert werden. **Default-Pfad**: `/wasm/`.
 
 ```bash
 # Nach npm install:
@@ -132,13 +129,17 @@ Custom-Pfad:
 const scanner = new PrescriptionScanner({ wasmBasePath: '/static/wasm/' });
 ```
 
+Ein fehlender Slash am Ende wird ergänzt. Die Simple-API (`scan`, `scanAll`, `scanVideo`, `startScanner`) kennt diese Option nicht und lädt immer aus `/wasm/`.
+
 ## Edge Cases
 
 | Fall | Verhalten |
 |------|-----------|
-| `scanner.js` 404 | Error im Console + `onError`-Callback |
-| `scanner.wasm` 404 | gleich — Loader meldet „WASM loader not found" |
-| Mehrere `PrescriptionScanner`-Instanzen | jede lädt **ihren eigenen** Module-Singleton (innerhalb der Instanz cached) |
+| `scanner.js` 404 | `preload()`/`init()` rejecten mit dem rohen `Event` aus `script.onerror`, `onError` wird dabei **nicht** gerufen. Bei `'idle'` und `'eager'` bleibt das eine unbehandelte Rejection |
+| `scanner.js` lädt, setzt aber kein `window.createScanner` | Error „WASM loader not found" |
+| `scanner.wasm` 404 | der Emscripten-Loader bricht ab, das Promise rejected |
+| Ladefehler beim `open()` | Fehlertext im Modal + `onError`-Callback |
+| Mehrere `PrescriptionScanner`-Instanzen | das `scanner.js`-Script wird pro Seite nur einmal eingebunden, das WASM-Modul aber **pro Instanz** neu erzeugt |
 | `requestIdleCallback` nicht da | 100ms-`setTimeout`-Fallback greift |
 | Browser-Tab im Background bei `'idle'` | `requestIdleCallback` feuert evtl. erst beim Re-Focus |
 

@@ -1,7 +1,7 @@
 ---
 title: "Preprocessing — Upscale, Sharpen, Binarize"
 created: 2026-05-14
-updated: 2026-05-14
+updated: 2026-12-23
 category: wasm
 tags: [preprocessing, upscale, binarize, sharpen]
 status: current
@@ -14,15 +14,15 @@ code_refs:
 
 # Preprocessing — Upscale, Sharpen, Binarize
 
-Bevor das WASM-Modul ein Bild scannt, kann es per Preprocessing aufbereitet werden. Optional — der zxing-cpp-Core ist robust und kommt mit Roh-RGBA gut zurecht. Preprocessing kann aber **schwache Codes** rettbar machen (verwaschen, Low-Contrast, klein).
+Bevor das WASM-Modul ein Bild scannt, kann es per Preprocessing aufbereitet werden. Der zxing-cpp-Core ist robust und kommt mit Roh-RGBA gut zurecht, ein Teil der API schaltet trotzdem von sich aus eine leichte Aufbereitung davor (siehe [Default-Verhalten](#default-verhalten)). Preprocessing kann **schwache Codes** rettbar machen (verwaschen, Low-Contrast, klein).
 
 ## Module unter `src/preprocessing/`
 
 | Datei | Inhalt |
 |-------|--------|
-| `index.ts` | Public API (`preprocess`, `enhanceForScanning`) |
-| `grayscale.ts` | RGBA → 8-bit Grayscale |
-| `binarize.ts` | Otsu, Adaptive Threshold |
+| `index.ts` | `preprocess` (Pipeline), `grayscaleToRGBA`, Re-Exports der übrigen Module |
+| `grayscale.ts` | RGBA → 8-bit Grayscale und zurück (`toGrayscale`, `toImageData`) |
+| `binarize.ts` | Otsu, Adaptive Threshold, fester Schwellenwert, `invert` |
 | `filters.ts` | Sharpen, Gaussian-/Box-Blur, Median-Filter, Stretch-Contrast |
 | `enhance.ts` | Upscale (Bilinear), Brightness/Contrast, RGBA-Sharpen, `enhanceForScanning` |
 
@@ -40,26 +40,31 @@ import {
 } from 'prescription-scanner';
 ```
 
+Die Filter auf Graustufen arbeiten mit `GrayscaleImage` (`{ data, width, height }`). Vor dem Scannen wandelt man das Ergebnis mit `toImageData(gray)` wieder in `ImageData` um.
+
+`preprocess(imageData, options)` bündelt sie in fester Reihenfolge: Graustufen, `denoise` (Gaussian-Blur), `sharpen`, `binarize` (`'otsu'`, `'adaptive'` oder `'none'`), `invert`. Ohne Optionen bleibt es bei der Graustufen-Umwandlung. Kein Scan-Pfad der Library ruft die Funktion auf, sie ist ein reiner Helfer für eigene Aufrufe.
+
 ## `enhanceForScanning` — All-in-One
 
 ```ts
 const enhanced = enhanceForScanning(imageData, {
-  upscale: 2.5,
-  sharpen: true,
-  contrast: 1.2,
+  minSize: 1000,        // nur Bilder unter dieser Kantenlänge vergrößern (default 1000)
+  upscaleFactor: 2.5,   // default 2.5
+  adjustColors: true,   // Helligkeit/Kontrast anheben (default true)
+  sharpen: true,        // default false, kann Artefakte erzeugen
 });
 const results = await scan(enhanced);
 ```
 
 Anwendung:
 
-1. Upscale (Bilinear-Interpolation) auf das gewünschte Vielfache (Default 2.5x)
-2. Brightness/Contrast-Adjust
-3. RGBA-Sharpen (Unsharp-Mask)
+1. Upscale (Bilinear-Interpolation) um `upscaleFactor`, aber nur wenn Breite **und** Höhe unter `minSize` liegen
+2. Brightness/Contrast-Adjust mit festen Werten (Helligkeit 1.1, Kontrast 1.2), wenn `adjustColors` an ist
+3. RGBA-Sharpen (Laplace-Kernel), wenn `sharpen` an ist
 
-Output: neues `ImageData`. Original bleibt unverändert.
+Das Original bleibt unverändert. Greift keiner der Schritte, kommt dasselbe `ImageData`-Objekt zurück.
 
-⚠️ **Memory**: Upscale 2.5x = 6.25x Pixel-Count. Für 4MP-Bild plötzlich 25 MP × 4 Bytes = 100 MB. Vorsicht bei Mobile.
+⚠️ **Memory**: Upscale 2.5x = 6.25x Pixel-Count. Mit den Defaults bleibt das überschaubar, weil höchstens knapp 1000×1000 auf 2500×2500 Pixel wachsen (~25 MB). Wer `minSize` hochsetzt oder `upscaleImage` direkt aufruft, hat diese Grenze nicht: Aus 4 MP werden 25 MP × 4 Bytes = 100 MB. Vorsicht bei Mobile.
 
 ## Upscale-Algorithmus
 
@@ -85,26 +90,27 @@ const bottom = bl + (br - bl) * xFrac;
 const value = top + (bottom - top) * yFrac;
 ```
 
-Bilinear ist schnell und gut genug für Barcode-Hochskalierung. Bicubic wäre besser, kostet aber 4x so lange.
+Bilinear ist schnell und gut genug für Barcode-Hochskalierung. Bicubic wäre besser, kostet aber deutlich mehr Rechenzeit.
 
 ## Grayscale
 
 `grayscale.ts`:
 
 ```ts
-gray = 0.299 * R + 0.587 * G + 0.114 * B;
+gray[i] = (r * 77 + g * 150 + b * 29) >> 8;   // ≈ 0.299 R + 0.587 G + 0.114 B
 ```
 
-Luma-Gewichtung (ITU-R BT.601). Für Barcode-Decoding wichtiger als reine Averaging.
+Luma-Gewichtung (ITU-R BT.601) in Integer-Arithmetik. Für Barcode-Decoding wichtiger als reine Averaging.
 
 ## Binarize
 
 | Methode | Wann |
 |---------|------|
-| `otsuThreshold` | global, Bi-Modal-Histogramme (klassische Light/Dark-Codes) |
-| `adaptiveThreshold` | lokal (window-based), ungleiche Beleuchtung |
+| `binarizeOtsu` | global, Bi-Modal-Histogramme (klassische Light/Dark-Codes). `otsuThreshold` liefert nur den Schwellenwert |
+| `adaptiveThreshold` | lokal (window-based, Default `blockSize` 11 und `c` 2), ungleiche Beleuchtung |
+| `binarize` | fester, selbst gewählter Schwellenwert |
 
-Otsu findet automatisch den optimalen Schwellenwert. Adaptive macht das **pro Pixel-Window** — robuster bei Schatten/Beleuchtungs-Gradients.
+Otsu findet automatisch den optimalen Schwellenwert. Adaptive vergleicht jedes Pixel mit dem **Mittelwert seiner Umgebung** und ist damit robuster bei Schatten/Beleuchtungs-Gradients. Dank Integralbild hängt die Laufzeit nicht von `blockSize` ab.
 
 ## Sharpen
 
@@ -118,17 +124,17 @@ Otsu findet automatisch den optimalen Schwellenwert. Adaptive macht das **pro Pi
  0 -1  0
 ```
 
-Klassischer Sharpen — hebt Kanten an. Für Barcode-Pixel-Borders nützlich.
+Klassischer Laplace-Sharpen, hebt Kanten an. Für Barcode-Pixel-Borders nützlich. `sharpenRGBA` in `enhance.ts` nutzt denselben Kernel direkt auf RGBA.
 
-`sharpenLight` ist eine schwächere Variante (Kernel-Center = 3 statt 5).
+`sharpenLight` ist eine schwächere Variante (Center 3 statt 5, Nachbarn -0,5 statt -1).
 
 ## Wann was anwenden
 
 | Bild-Problem | Empfehlung |
 |--------------|------------|
 | Foto ist zu klein (Smartphone-Crop) | `upscaleImage(img, 2.5)` |
-| Code ist unscharf | `sharpenRGBA` oder `enhanceForScanning(opts.sharpen = true)` |
-| Niedriger Kontrast (verblasst, Lichtspiegelung) | `adjustBrightnessContrast(img, 0, 1.3)` |
+| Code ist unscharf | `sharpenRGBA(img)` oder `enhanceForScanning(img, { sharpen: true })` |
+| Niedriger Kontrast (verblasst, Lichtspiegelung) | `adjustBrightnessContrast(img, 1, 1.3)` (beide Werte sind Faktoren, 1 heißt unverändert) |
 | Ungleichmäßig beleuchtet | `adaptiveThreshold` (nach `toGrayscale`) |
 | Inverses Bild (weiß auf schwarz) | `invert` |
 
@@ -147,18 +153,29 @@ Auf einem M1 Mac. Mobile ist langsamer.
 
 ## Default-Verhalten
 
-Beim Standard-Scan **wird kein Preprocessing angewendet**. Der WASM-Decoder bekommt direkt das Roh-RGBA. Preprocessing ist Opt-In für schwierige Cases.
+Ob aufbereitet wird, hängt vom Aufrufweg ab:
 
-Im Continuous-Scanning-Loop (`SuperScanner.start(video)`) wäre Preprocessing per Frame zu teuer — daher dort meistens unbenutzt.
+| Weg | Preprocessing |
+|-----|---------------|
+| `scan`, `scanAll`, `scanVideo`, `startScanner` | keins, das WASM bekommt das Roh-RGBA |
+| `PrescriptionScanner.scanImage` / `scanCanvas` | keins |
+| `PrescriptionScanner.scanImageData` / `scanPDF` | `enhanceForScanning` mit Defaults |
+| Datei-Upload im Modal (Bild und PDF) | `enhanceForScanning` mit Defaults |
+| Kamera-Scan (Modal und Headless) | keins, pro Frame wäre es zu teuer |
+
+Wurde vergrößert, beziehen sich die `points` im Ergebnis auf das vergrößerte Bild und nicht auf das Original, zurückgerechnet wird nicht. Für Positionsangaben muss man sie also selbst durch 2,5 teilen.
+
+Abschalten lässt sich das bei `scanImageData` und `scanPDF` nicht. Wer das Rohbild scannen will, nimmt `scanAll(imageData)`. Die Option `preprocessing` im Typ `ScannerOptions` aus `src/types.ts` wird zwar gespeichert, aber nicht ausgewertet.
 
 ## Edge Cases
 
 | Fall | Verhalten |
 |------|-----------|
-| Bild kleiner als Kernel (3×3) | Filter überspringt diese Pixel, Output identisch |
-| Alle Pixel transparent (Alpha=0) | Otsu wirft Division-by-zero — Caller muss filtern |
-| Upscale-Factor < 1 (downscale) | funktioniert, aber Detail-Verlust — meist sinnlos |
-| Negative-Kontrast > 0 (`adjustBrightnessContrast(-1, ...)`) | Pixels clampen auf 0–255 |
+| Bild kleiner als Kernel (3×3) | Filter überspringt diese Pixel, Output identisch. Auch bei größeren Bildern bleiben die Randpixel ungefiltert |
+| Einfarbiges Bild | `otsuThreshold` liefert 0, kein Fehler |
+| Transparente Pixel (Alpha=0) | Alpha wird bei der Graustufen-Umwandlung ignoriert, es zählen nur die RGB-Werte |
+| Upscale-Factor < 1 (downscale) | funktioniert, aber Detail-Verlust, meist sinnlos |
+| `adjustBrightnessContrast` mit Helligkeit 0 | komplett schwarzes Bild, weil multipliziert wird. Alle Ergebnisse werden auf 0–255 geklemmt |
 
 ## Verwandte Artikel
 

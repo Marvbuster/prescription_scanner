@@ -1,6 +1,6 @@
 ---
 title: Prescription Scanner
-one_liner: "[![npm version](https://img.shields.io/npm/v/prescription-scanner.svg)](https://www.npmjs.com/package/prescription-scanner)"
+one_liner: "Leichtgewichtiger WASM-Barcode-Scanner fürs Web (DataMatrix und QR Code), mit Modal-UI oder headless."
 status: active
 tech_stack:
   - nextjs
@@ -26,15 +26,15 @@ size:
     javascript: 33
 quick_links:
   repo: "git@github.com:Marvbuster/prescription_scanner.git"
-last_active: 2026-05-17
+last_active: 2026-12-23
 ---
 # In a nutshell
 
-[![npm version](https://img.shields.io/npm/v/prescription-scanner.svg)](https://www.npmjs.com/package/prescription-scanner) [![npm downloads](https://img.shields.io/npm/dm/prescription-scanner.svg)](https://www.npmjs.com/package/prescription-scanner) [![bundle size](https://img.shields.io/bundlephobia/minzip/prescription-scanner)](https://bundlephobia.com/package/prescription-scanner) [![license](https://img.shields.io/npm/l/prescription-scanner.svg)](LICENSE) [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/) [![WebAsse…
+npm-Library `prescription-scanner` (v1.1.6) zum Scannen von DataMatrix- und QR-Codes im Browser. Die Erkennung übernimmt ein eigenes WebAssembly-Modul auf Basis von `zxing-cpp` (mit Loader ~495 KB), Runtime-Dependencies gibt es keine. Gescannt wird aus Kamera, Bildern, Canvas, ImageData und PDFs, wahlweise mit fertigem Modal oder über die Headless-API. Next.js, React und Tailwind im Stack gehören nur zur Demo-App in `demo/`.
 
 ## Was dokumentiert ist
 
-- **api** (3 Artikel) — Public-API (Simple-Funktionen, PrescriptionScanner-Klasse, Optionen, Events)
-- **architecture** (3 Artikel) — Klassen-Aufbau (SuperScanner, CombinedDecoder, ScannerWasmDecoder), Modal-vs-Headless, Preload-Strategien
-- **wasm** (2 Artikel) — WASM-Build (zxing-cpp + Emscripten), JS-Bindings, Preprocessing-Filter, PDF-Pipeline
+- **api** (3 Artikel) — Public-API (Simple-Funktionen, PrescriptionScanner-Klasse, Optionen, Callbacks), Preload-Strategien, PDF-Scan
+- **architecture** (3 Artikel) — Klassen-Aufbau (SuperScanner, CombinedDecoder, ScannerWasmDecoder), Modal-vs-Headless
+- **wasm** (2 Artikel) — WASM-Build (zxing-cpp + Emscripten), JS-Bindings, Preprocessing-Filter
 - **operations** (1 Artikel) — NPM-Publishing, Build mit tsup, Vitest-Tests, Demo-App

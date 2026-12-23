@@ -1,7 +1,7 @@
 ---
 title: "Modal vs. Headless — Wann was nutzen"
 created: 2026-05-14
-updated: 2026-06-11
+updated: 2026-12-23
 category: architecture
 tags: [modal, headless, ux]
 status: current
@@ -16,7 +16,7 @@ code_refs:
 
 # Modal vs. Headless — Wann was nutzen
 
-Die Library kann auf zwei Arten verwendet werden: **mit eingebauter Modal-UI** oder **Headless** (rein programmatisch).
+Die Library kann auf zwei Arten verwendet werden: **mit eingebauter Modal-UI** oder **Headless** (rein programmatisch). Den Unterschied macht nicht die Option `headless` (sie wird nur gespeichert), sondern ob man `open()` aufruft.
 
 ## Entscheidungsbaum
 
@@ -31,7 +31,7 @@ flowchart TD
   Q2 -->|"Custom Branding nötig"| MH[Modal + CSS-Overrides]
   Q2 -->|"Standard reicht"| MD[Modal default]
 
-  H --> S[SuperScanner direkt]
+  H --> S[PrescriptionScanner ohne open]
   H --> SIMPLE[simple.ts: scan/scanVideo]
 
   style M fill:#ccffcc,stroke:#00aa00,color:#000
@@ -46,10 +46,10 @@ Klasse: `PrescriptionScanner` (`src/modal.ts`).
 
 - Fertige Overlay-Modal mit Header + Close-Button
 - Video-Container für Kamera
-- Datei-Upload-Button (Image + PDF)
-- Status-Indikator („Scanne…", „Gefunden")
-- Inline-CSS — keine Tailwind-Dependency
-- Configurable Texte (`title`, `buttonText`)
+- Tab mit Upload-Zone für Bilder und PDFs (Klick oder Drag & Drop)
+- Lade-, Erfolgs- und Fehleranzeige sowie eine Liste der gefundenen Codes
+- Eigenes CSS, das zur Laufzeit injiziert wird, keine Tailwind-Dependency
+- Configurable Texte (`title` für das Modal, `buttonText` für `createButton()`)
 
 **Nutzung**:
 
@@ -74,36 +74,38 @@ const scanner = openScanner({ onScan: (result) => console.log(result.data) });
 // synchron: erzeugt eine PrescriptionScanner-Instanz, ruft open() und gibt die Instanz zurück
 ```
 
-`openScanner()` ist **synchron** und gibt die `PrescriptionScanner`-Instanz zurück (`src/modal.ts:1065-1069`) — Scan-Ergebnisse kommen über den `onScan`-Callback, nicht als Promise-Resolve.
+`openScanner()` ist **synchron** und gibt die `PrescriptionScanner`-Instanz zurück (`src/modal.ts:1065-1069`), Scan-Ergebnisse kommen über den `onScan`-Callback, nicht als Promise-Resolve.
 
 ## Headless-Modus
 
-Direkt mit `SuperScanner` (`src/scanner.ts`) oder den `simple.ts`-Funktionen.
+Mit `PrescriptionScanner` ohne `open()` oder mit den Funktionen aus `src/simple.ts`.
 
 **Bekommt**:
 
-- Reine Programmatik — alle UI selbst bauen
+- Reine Programmatik, alle UI selbst bauen
 - Mehr Kontrolle (Custom-Layout, Custom-Statusanzeige, A11y)
-- Direkter Zugriff auf Event-Stream
+- Ergebnisse über `onScan` bzw. als Rückgabewert
 
-**Nutzung** (repo-intern — `SuperScanner` wird **nicht** aus dem Package-Entry `src/index.ts` exportiert; externe Consumer nutzen die `simple.ts`-Funktionen wie `startScanner`/`scanVideo`):
+**Nutzung**:
 
 ```ts
-import { SuperScanner } from './scanner';  // interner Import, nicht 'prescription-scanner'
+import { PrescriptionScanner } from 'prescription-scanner';
 
-const scanner = new SuperScanner({ formats: ['DataMatrix'] });
-await scanner.init();
-
-scanner.on('scan', (result) => {
-  myCustomStatusBar.show(result.data);
+const scanner = new PrescriptionScanner({
+  formats: ['DataMatrix'],
+  preload: 'idle',
+  onReady: () => { startButton.disabled = false; },
+  onScan: (result) => myCustomStatusBar.show(result.data),
 });
 
-const videoEl = document.querySelector('video');
-await scanner.start(videoEl);  // startet selbst die Kamera auf dem <video>
+// legt ein <video> im Container an und startet Kamera + Scan
+const video = await scanner.startCamera(document.getElementById('camera'));
 
 // Später:
 scanner.stop();
 ```
+
+Darunter liegt die Klasse `SuperScanner` (`src/scanner.ts`) mit eigenem Event-System. Sie wird **nicht** aus dem Package-Entry `src/index.ts` exportiert und ist damit nur innerhalb des Repos direkt nutzbar.
 
 Oder Einmal-Scan ohne Klasse:
 
@@ -119,12 +121,12 @@ if (result) console.log(result.data);
 | Aspekt | Modal | Headless |
 |--------|:---:|:---:|
 | UI eingebaut | ✅ | ❌ (selbst bauen) |
-| Customization | mittel (Optionen + CSS-Vars) | hoch |
+| Customization | mittel (Optionen + CSS-Overrides) | hoch |
 | Setup-Aufwand | minimal | mittel |
-| Bundle-Größe-Beitrag | inkl. UI-CSS ~20 KB | minimal |
+| Bundle-Größe-Beitrag | gesamte `index.js` ~32 KB (gzip ~10 KB) | mit `PrescriptionScanner` gleich, das Modal steckt in derselben Klasse |
 | Mobile-optimiert | ✅ | musst du selbst |
 | PDF-Upload-UI | ✅ | musst du selbst |
-| A11y | basic | nach deinem Standard |
+| A11y | basic (ESC schließt, Label am Close-Button) | nach deinem Standard |
 | Branding-Anpassung | über Options + CSS | volle Freiheit |
 
 ## Wann was
@@ -135,23 +137,21 @@ if (result) console.log(result.data);
 | Pharmacy-Web-App, Standard-UX | Modal |
 | Mobile-App-Variante mit Custom-Design | Headless |
 | Embedded-Scanner in größerer Form | Headless |
-| One-Off-Datei-Scan (kein Camera-UI nötig) | `scan(img)` (Headless-Simple) |
+| One-Off-Datei-Scan (kein Camera-UI nötig) | `scan(img)` (Headless-Simple), für PDFs `scanner.scanPDF(file)` |
 | Live-Demo in Storybook | Modal |
 
 ## Migration zwischen den Modi
 
-Beide nutzen intern dieselbe `SuperScanner`-Klasse, daher:
+Beide Modi laufen über dieselbe Klasse mit denselben Optionen und Callbacks, daher:
 
 ```ts
-// Modal-Start
-const ps = new PrescriptionScanner({ ... });
+const scanner = new PrescriptionScanner({ onScan });
 
-// Wenn du später Headless gehen willst:
-const scanner = new SuperScanner({ ... });
-scanner.on('scan', ps.options.onScan);  // gleiche Callbacks
+await scanner.open();                  // Modal
+await scanner.startCamera(container);  // Headless
 ```
 
-Die Public-API (Events, Optionen) ist sehr ähnlich. Refactoring Headless ↔ Modal ist meist nur das Austauschen des Konstruktor-Aufrufs.
+Der Wechsel ist meist nur der Austausch dieses einen Aufrufs, beendet wird mit `close()` bzw. `stop()`. Ein Unterschied bleibt: `onMultiScan` und `onClose` feuern nur über `close()`, `onReady` nur im Headless-Weg oder beim Preload.
 
 ## Verwandte Artikel
 
